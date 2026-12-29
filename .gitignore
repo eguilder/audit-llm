@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+build/
+dist/
+*.spec
+*.lnk
+*.sqlite3*
+AI-Model-Inventory/
+inventory-edited.csv
+.env
+.env.*
+!.env.example
