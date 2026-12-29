@@ -1,5 +1,6 @@
 """SQLite inventory, scanner report ingestion and effective adapter matches."""
 import csv
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -19,11 +20,11 @@ def timestamp():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def identity(data):
+def identity(data, *, multipart=False):
     # The scanner reports a directory for multipart weights, and a shared blob
     # can represent a different attachment on each Ollama tag.
     path = ntpath.normcase(ntpath.normpath(data["Path"])).casefold()
-    if re.match(r"^\d+ weight shards\.", data["Evidence"]) or data["Format"] == "Ollama blob":
+    if multipart or re.match(r"^\d+ weight shards\.", data["Evidence"]) or data["Format"] == "Ollama blob":
         return "|".join((path, data["Name"].casefold(), data["Format"].casefold()))
     return path
 
@@ -36,13 +37,40 @@ class Entry:
     notes: str
     seen: str | None
     missing: bool
+    members: tuple = ()
+    shards: tuple = ()
 
     def __getitem__(self, key):
         return self.overrides.get(key, self.detected.get(key, ""))
 
     @property
     def edited(self):
-        return bool(self.overrides or self.notes or not self.seen)
+        return bool(self.overrides or self.notes or not self.seen or any(m.edited for m in self.members))
+
+    @property
+    def file_count(self):
+        if self.members:
+            return sum(m.file_count for m in self.members)
+        count = re.match(r"^(\d+) weight shards\.", self["Evidence"])
+        return int(count[1]) if count else 1
+
+    def files(self):
+        """Yield paths and logical sizes, expanding real multipart weights once."""
+        for member in self.members or (self,):
+            if member.shards:
+                for path, size in member.shards:
+                    yield path, size, member
+            else:
+                yield member["Path"], int(member["Bytes"] or 0), member
+
+    def search_text(self):
+        terms = []
+        for entry in (self, *self.members):
+            fields = (entry.detected.keys() | entry.overrides.keys()) - {"CompatibleLocalModels"}
+            terms.append(entry.notes)
+            terms.extend(entry[k] for k in fields)
+            terms.extend(path for path, _ in entry.shards)
+        return " ".join(terms).casefold()
 
     @property
     def gaps(self):
@@ -53,6 +81,51 @@ class Entry:
         if self["Role"] == ADAPTER and self["TrainingBase"].casefold() in ("", "unknown"):
             gaps.append("TrainingBase")
         return gaps
+
+
+def snapshot_root(entry):
+    """Only group scanned models under the same physical Hugging Face revision."""
+    if not entry.seen or entry["Role"] != "Model":
+        return None
+    path = ntpath.normpath(entry["Path"])
+    match = re.match(r"^(.*?\\models--[^\\]+)(?:\\snapshots\\([^\\]+))?(?=\\|$)", path, re.I)
+    if match and match[2] and match[2].casefold() == entry["Revision"].casefold():
+        return match[0]
+    if (match and not match[2] and not entry["Revision"]
+            and entry.detected["App"] == "Hugging Face (shared)"):
+        return match[1]
+    return None
+
+
+def snapshot_entry(root, members, edits):
+    members.sort(key=lambda e: (e.missing, e["Path"].casefold(), e["Name"].casefold()))
+    active = [e for e in members if not e.missing] or members
+    size = sum(int(e["Bytes"]) for e in active)
+    repo_dir = ntpath.dirname(ntpath.dirname(root)) if active[0]["Revision"] else root
+    repo = ntpath.basename(repo_dir)[8:].replace("--", "/")
+    formats = sorted({e["Format"] for e in active if e["Format"]}, key=str.casefold)
+
+    def consensus(key, fallback):
+        values = [e for e in active if e[key] and e[key].casefold() != "unknown"]
+        preferred = [e for e in values if key in e.overrides] or values
+        if len({e[key].casefold() for e in preferred}) == 1:
+            return preferred[0][key]
+        return fallback
+
+    family = consensus("Family", "Unknown")
+    evidence = next((e for e in active if e["Family"] == family), None)
+    confidence = evidence["Confidence"] if evidence else "Unknown"
+    if evidence and "Family" in evidence.overrides:
+        confidence = "Manual file edit"
+    data = dict.fromkeys(COLUMNS, "")
+    data.update(Name=repo, Role="Model", Family=family, Variant=consensus("Variant", ""),
+                Format=", ".join(formats), App=active[0]["App"], Path=root,
+                Revision=active[0]["Revision"], Bytes=str(size), GiB=str(round(size / 2**30, 3)),
+                Confidence=confidence,
+                Evidence=evidence["Evidence"] if evidence else "Files report different model families.")
+    return Entry(min(e.id for e in members), data, json.loads(edits["overrides"]) if edits else {},
+                 edits["notes"] if edits else "", max(e.seen for e in active),
+                 all(e.missing for e in members), members=tuple(members))
 
 
 def candidates(adapter, entries):
@@ -113,19 +186,40 @@ def read_report(path, *, allow_empty=False):
         if key in keys:
             raise ValueError(f"Duplicate inventory item on row {i} of the report.")
         keys.add(key)
+    parts = defaultdict(list)
+    sidecar = path.with_name("weight-shards.csv")
+    if sidecar.is_file():
+        with sidecar.open(encoding="utf-8-sig", newline="") as stream:
+            for part in csv.DictReader(stream):
+                if (not all(part.get(k) for k in ("Path", "Name", "Format", "File", "Bytes"))
+                        or not part["Bytes"].isdecimal()
+                        or ntpath.normcase(ntpath.dirname(part["File"])) != ntpath.normcase(part["Path"])):
+                    raise ValueError("Invalid weight-shards.csv report.")
+                key = identity(part, multipart=True)
+                parts[key].append((part["File"], int(part["Bytes"])))
+    for row in rows:
+        files = parts.get(identity(row))
+        if files and row["Evidence"].startswith(f"{len(files)} weight shards.") and (
+                sum(size for _, size in files) == int(row["Bytes"])):
+            row["_shards"] = sorted(files)
     return rows
 
 
 def export_csv(path, entries):
     with path.open("w", newline="", encoding="utf-8-sig") as stream:
-        writer = csv.DictWriter(stream, COLUMNS + ("Notes", "ManualFields", "LastSeen", "Status"))
+        writer = csv.DictWriter(stream, COLUMNS + ("Notes", "ManualFields", "LastSeen", "Status",
+                                                   "SnapshotName", "SnapshotNotes", "SnapshotOverrides"))
         writer.writeheader()
-        for e in entries:
-            row = {k: e[k] for k in COLUMNS}
-            row.update(CompatibleLocalModels=candidates(e, entries), Notes=e.notes,
-                       ManualFields=", ".join(e.overrides), LastSeen=e.seen,
-                       Status="Not seen" if e.missing else "Scanned" if e.seen else "Manual")
-            writer.writerow(row)
+        for item in entries:
+            for e in item.members or (item,):
+                row = {k: e[k] for k in COLUMNS}
+                row.update(CompatibleLocalModels=candidates(e, entries), Notes=e.notes,
+                           ManualFields=", ".join(e.overrides), LastSeen=e.seen,
+                           Status="Not seen" if e.missing else "Scanned" if e.seen else "Manual")
+                if item.members:
+                    row.update(SnapshotName=item["Name"], SnapshotNotes=item.notes,
+                               SnapshotOverrides=json.dumps(item.overrides, ensure_ascii=False))
+                writer.writerow(row)
 
 
 class Inventory:
@@ -143,12 +237,37 @@ class Inventory:
                 missing INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS snapshot_edits (
+                root TEXT PRIMARY KEY, overrides TEXT NOT NULL, notes TEXT NOT NULL
+            );
         """)
 
     def entries(self):
-        return [Entry(r["id"], json.loads(r["detected"]), json.loads(r["overrides"]),
-                      r["notes"], r["last_seen"], bool(r["missing"]))
-                for r in self.db.execute("SELECT * FROM entries")]
+        result = []
+        for r in self.db.execute("SELECT * FROM entries"):
+            raw = json.loads(r["detected"])
+            shards = tuple(raw.pop("_shards", ()))
+            result.append(Entry(r["id"], raw, json.loads(r["overrides"]),
+                                r["notes"], r["last_seen"], bool(r["missing"]), shards=shards))
+        return result
+
+    def library(self):
+        """Build display rows without replacing or rewriting any scanner records."""
+        edits = {r["root"]: r for r in self.db.execute("SELECT * FROM snapshot_edits")}
+        groups = defaultdict(list)
+        rows = []
+        for entry in self.entries():
+            root = snapshot_root(entry)
+            if root:
+                groups[ntpath.normcase(root)].append(entry)
+            else:
+                rows.append(entry)
+        for key, members in groups.items():
+            if len(members) == 1 and key not in edits:
+                rows.append(members[0])
+            else:
+                rows.append(snapshot_entry(snapshot_root(members[0]), members, edits.get(key)))
+        return rows
 
     def get(self, key, default=None):
         row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
@@ -193,6 +312,10 @@ class Inventory:
         if entry and entry.seen and not reset:
             overrides.update({k: v for k, v in entry.overrides.items() if values[k] == v})
         with self.db:
+            if entry and entry.members:
+                self.db.execute("INSERT OR REPLACE INTO snapshot_edits VALUES(?,?,?)",
+                                (ntpath.normcase(entry["Path"]), json.dumps(overrides), notes))
+                return entry.id
             if entry and entry.seen:
                 self.db.execute("UPDATE entries SET overrides=?, notes=? WHERE id=?",
                                 (json.dumps(overrides), notes, entry.id))

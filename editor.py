@@ -1,15 +1,120 @@
+import ntpath
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QFrame, QGridLayout, QLineEdit, QPlainTextEdit, QScrollArea,
-    QWidget, QFileDialog, QSizePolicy,
+    QWidget, QFileDialog, QSizePolicy, QTreeWidget, QTreeWidgetItem, QHeaderView,
 )
 
 from inventory import ADAPTER, EDITABLE, ROLES, candidates
-from theme import AMBER
+from theme import AMBER, BLUE, icon
 from widgets import Combo, button, label, layout, line, local_time, status
+
+
+class FilePanel(QWidget):
+    """Show individual outputs and weight shards without changing the edit target."""
+
+    def __init__(self):
+        super().__init__()
+        box = layout(self, gap=5)
+        self.toggle = button("", self.expand, "right", "link", BLUE)
+        self.toggle.setCheckable(True)
+        self.toggle.setStyleSheet("text-align: left; color: #245bd7;")
+        box.addWidget(self.toggle)
+        self.body = QWidget()
+        body = layout(self.body, gap=6)
+        self.listing = QTreeWidget()
+        self.listing.setAccessibleName("Model files and shards")
+        self.listing.setHeaderLabels(["File", "Size"])
+        self.listing.setRootIsDecorated(False)
+        self.listing.setUniformRowHeights(True)
+        self.listing.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.listing.setStyleSheet("""
+            QTreeWidget { background: white; border: 1px solid #dce2ec; border-radius: 6px;
+                          font-size: 13px; outline: 0; }
+            QTreeWidget::item { height: 28px; padding-left: 4px; }
+            QTreeWidget::item:selected { background: #eaf1ff; color: #245bd7; }
+            QHeaderView::section { height: 27px; padding-left: 5px; }
+        """)
+        header = self.listing.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.Fixed)
+        header.resizeSection(1, 92)
+        self.listing.currentItemChanged.connect(self.show_file)
+        body.addWidget(self.listing)
+        self.description = label("", "muted", True)
+        body.addWidget(self.description)
+        copy = layout(horizontal=True)
+        self.path = QLineEdit()
+        self.path.setReadOnly(True)
+        self.path.setAccessibleName("Selected file path")
+        copy.addWidget(self.path, 1)
+        copy.addWidget(button("Copy path", lambda: QGuiApplication.clipboard().setText(self.path.text()),
+                              kind="link"))
+        body.addLayout(copy)
+        self.scope = label("Edits below apply to the whole snapshot.", wrap=True)
+        body.addWidget(self.scope)
+        box.addWidget(self.body)
+        box.addWidget(line())
+        self.entry = None
+
+    def load(self, entry):
+        self.entry = entry
+        self.toggle.setChecked(False)
+        self.expand(False)
+        self.listing.clear()
+        self.setVisible(bool(entry and (entry.members or entry.file_count > 1)))
+        if not self.isHidden():
+            self.toggle.setText(f"Files and shards  ·  {entry.file_count} files  ·  "
+                                f"{int(entry['Bytes']) / 2**30:.3f} GiB")
+            self.scope.setVisible(bool(entry.members))
+            absent = sum(m.file_count for m in entry.members if m.missing)
+            scope = "Edits below apply to the whole snapshot."
+            if absent and not entry.missing:
+                scope += f"\n{absent} not seen in the last scan and excluded from the total size."
+            self.scope.setText(scope)
+
+    def expand(self, expanded):
+        self.body.setVisible(expanded)
+        self.toggle.setIcon(icon("down" if expanded else "right", BLUE))
+        if not expanded or self.listing.topLevelItemCount():
+            return
+        for path, size, member in self.entry.files():
+            name = ntpath.relpath(path, self.entry["Path"]).replace("\\", "/")
+            if member.file_count > 1 and not member.shards:
+                name = f"{member['Name']} ({member.file_count} shards)"
+            if member.missing:
+                name = "Not seen · " + name
+            size_text = f"{size / 2**20:,.1f} MiB" if size < 2**30 else f"{size / 2**30:.2f} GiB"
+            item = QTreeWidgetItem([name, size_text])
+            item.setToolTip(0, path)
+            item.setToolTip(1, f"{size:,} bytes")
+            item.setData(0, Qt.UserRole, (member, path))
+            self.listing.addTopLevelItem(item)
+        self.listing.setFixedHeight(32 + min(6, self.listing.topLevelItemCount()) * 28)
+        self.listing.setCurrentItem(self.listing.topLevelItem(0))
+
+    def show_file(self, item, previous):
+        if not item:
+            return
+        member, path = item.data(0, Qt.UserRole)
+        self.path.setText(path)
+        self.path.setCursorPosition(0)
+        self.path.setToolTip(path)
+        info = [member["Format"], member["Family"], member["Variant"], member["Confidence"]]
+        if member.missing:
+            info.append("Not seen in the last scan")
+        text = "  ·  ".join(filter(None, info))
+        if member.file_count > 1 and not member.shards:
+            text += "\nScan again to capture individual shard names."
+        if self.entry.members and member.edited:
+            text += "\n" + "  ·  ".join(f"{k}  {v}" for k, v in member.overrides.items())
+            if member.notes:
+                text += "\n" + member.notes
+        self.description.setText(text.strip())
 
 
 class Editor(QFrame):
@@ -45,6 +150,8 @@ class Editor(QFrame):
         scroll.setWidget(paper)
         outer.addWidget(scroll, 1)
         body = layout(paper, margins=(19, 15, 19, 16), gap=13)
+        self.files = FilePanel()
+        body.addWidget(self.files)
         self.path_row = QWidget()
         path_box = layout(self.path_row, gap=5)
         path_box.addWidget(label("Model file (optional)", "caption"))
@@ -176,7 +283,7 @@ class Editor(QFrame):
                 if widget.isEditable():
                     widget.lineEdit().setCursorPosition(0)
 
-    def load(self, entry, entries, creating=False):
+    def load(self, entry, entries, creating=False, default_role="Model"):
         self.loading = True
         self.entry = entry
         self.creating = creating
@@ -188,6 +295,7 @@ class Editor(QFrame):
         self.heading.setText("Add entry" if creating else "Metadata")
         self.badge.setVisible(bool(entry))
         self.dirty = False
+        self.files.load(entry)
         if not active:
             self.loading = False
             return
@@ -204,7 +312,7 @@ class Editor(QFrame):
             widget.addItems(sorted(choices, key=str.casefold))
         values = {k: entry[k] if entry else "" for k in EDITABLE}
         if creating:
-            values["Role"] = "Model"
+            values["Role"] = default_role
         self.populate(values)
         self.notes.setPlainText(entry.notes if entry else "")
         self.file.setText(entry["Path"] if entry else "")

@@ -2,11 +2,11 @@
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QSize, QRect, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
     QHeaderView, QLabel, QListWidget, QPushButton, QCheckBox, QStyle,
-    QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout, QSizePolicy, QWidget,
 )
 
 from inventory import ADAPTER
@@ -49,6 +49,55 @@ def button(text, action, symbol="", kind="", color=MUTED):
 
 def local_time(stamp):
     return datetime.fromisoformat(stamp).astimezone().strftime("%d %b %Y, %H:%M")
+
+
+class LibraryTabs(QWidget):
+    requested = Signal(str)
+    ITEMS = {
+        "All entries": ("grid", "Every role, including encoders, VAEs and other components"),
+        "Models": ("cube", "Base models and checkpoints"),
+        "LoRAs": ("adapter", "LoRAs and adapters with local model candidates"),
+        "Needs review": ("alert", "Unknown family, unknown version, or missing adapter training base"),
+        "Manual edits": ("edit", "Entries with overrides, notes, or a manual origin"),
+        "Not seen": ("clock", "Previously scanned files absent from the latest scan"),
+    }
+
+    def __init__(self):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.buttons = {}
+        self.counts = {}
+        row = layout(self, horizontal=True, margins=(12, 4, 10, 0), gap=4)
+        for name, (_, hint) in self.ITEMS.items():
+            tab = button("", lambda checked=False, key=name: self.requested.emit(key), kind="tab")
+            tab.setCheckable(True)
+            tab.setAutoExclusive(True)
+            tab.setToolTip(hint)
+            tab.setAccessibleName(name)
+            self.buttons[name] = tab
+            row.addWidget(tab)
+        row.addStretch()
+
+    def update_counts(self, active, groups):
+        self.counts = {key: len(rows) for key, rows in groups.items()}
+        self.buttons[active].setChecked(True)
+        self.buttons["Not seen"].setVisible(bool(self.counts["Not seen"]))
+        self.update_labels()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_labels()
+
+    def update_labels(self):
+        if not self.counts:
+            return
+        compact = self.width() < (860 if self.counts["Not seen"] else 735)
+        short = {"All entries": "All", "Needs review": "Review", "Manual edits": "Edited"}
+        for key, tab in self.buttons.items():
+            title = short.get(key, key) if compact else key
+            tab.setText(f"{title}  {self.counts[key]}")
+            color = BLUE if tab.isChecked() else MUTED
+            tab.setIcon(QIcon() if compact else icon(self.ITEMS[key][0], color))
 
 
 class Combo(QComboBox):
@@ -146,7 +195,8 @@ class RowPainter(QStyledItemDelegate):
             name, fg, bg = ROLE_ICONS.get(e["Role"], ("layers", MUTED, "#eff2f7"))
             icon(name, fg, 34, bg).paint(painter, x+18, y+(h-34)//2, 34, 34)
             draw(x+63, y+7, w-69, 22, e["Name"], BLUE if selected else INK, 14, True)
-            source = "  ·  ".join(s for s in (e["App"], e["Format"]) if s)
+            detail = f"{e.file_count} files" if e.members else e["Format"]
+            source = "  ·  ".join(s for s in (e["App"], detail) if s)
             draw(x+63, y+29, w-69, 19, source or "Manual entry", MUTED, 12)
         elif col == 4:
             matches = index.data(Qt.DisplayRole)
@@ -203,7 +253,18 @@ class Table(QTableWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.fit_columns()
+
+    def set_role_view(self, role):
+        self.setColumnHidden(1, role is not None)
+        self.setColumnHidden(4, role == "Model")
+        self.fit_columns()
+
+    def fit_columns(self):
         fixed = sum(self.columnWidth(i) for i in (1, 2, 3, 5, 6))
+        if self.isColumnHidden(4):
+            self.setColumnWidth(0, max(250, self.viewport().width() - fixed))
+            return
         extra = max(0, self.viewport().width() - fixed - 470)
         self.setColumnWidth(0, 250 + (extra * 3 // 5))
         self.setColumnWidth(4, 220 + extra - (extra * 3 // 5))

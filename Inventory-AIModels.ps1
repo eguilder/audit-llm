@@ -24,6 +24,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $rows = New-Object 'System.Collections.Generic.List[object]'
+$shards = New-Object 'System.Collections.Generic.List[object]'
 $roots = New-Object 'System.Collections.Generic.List[object]'
 $seenRoots = @{}
 $seenFiles = @{}
@@ -274,7 +275,16 @@ function Inspect-Weights($App,$Files,[string]$Name,[string]$Revision='') {
     if ($role -ne 'LoRA/Adapter') { $base='' }
     $bytes=[long](($Files | Measure-Object Length -Sum).Sum)
     $display=$path
-    if ($Files.Count -gt 1) { $display=$dir; $ev=(("$($Files.Count) weight shards. ")+$ev).Trim() }
+    if ($Files.Count -gt 1) {
+        $display=$dir
+        $ev=(("$($Files.Count) weight shards. ")+$ev).Trim()
+        foreach ($part in $Files) {
+            $shards.Add([pscustomobject]@{
+                Path=$dir; Name=$Name; Format=$ext.TrimStart('.')
+                File=$part.FullName; Bytes=$part.Length
+            })
+        }
+    }
     Add-Row $App $Name $role $family $bytes $ext.TrimStart('.') $display $base $ev $conf $Revision
 }
 function Scan-Files([string]$App,[string]$Path,[string]$Prefix='', [string]$Revision='') {
@@ -478,6 +488,7 @@ $null=New-Item -Path $ReportDir -ItemType Directory -Force
 $ReportDir=(Get-Item -LiteralPath $ReportDir).FullName
 $sorted=@($rows | Sort-Object App,Role,Family,Name)
 $sorted | Export-Csv -LiteralPath (Join-Path $ReportDir 'all-models.csv') -NoTypeInformation -Encoding UTF8
+$shards | Export-Csv -LiteralPath (Join-Path $ReportDir 'weight-shards.csv') -NoTypeInformation -Encoding UTF8
 $models | Sort-Object App,Family,Name | Export-Csv -LiteralPath (Join-Path $ReportDir 'models.csv') -NoTypeInformation -Encoding UTF8
 $loras | Sort-Object Family,Name | Export-Csv -LiteralPath (Join-Path $ReportDir 'loras.csv') -NoTypeInformation -Encoding UTF8
 $roots | Export-Csv -LiteralPath (Join-Path $ReportDir 'scanned-folders.csv') -NoTypeInformation -Encoding UTF8

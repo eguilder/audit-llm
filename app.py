@@ -9,20 +9,22 @@ from tempfile import TemporaryDirectory
 from PySide6.QtCore import Qt, QProcess, QTimer, QLockFile
 from PySide6.QtGui import QShortcut, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QFrame, QLineEdit, QMainWindow, QMessageBox,
+    QApplication, QFrame, QLineEdit, QMainWindow, QMessageBox,
     QSplitter, QWidget, QFileDialog, QProgressBar, QStyleFactory,
 )
 
 from editor import Editor
-from inventory import Inventory, candidates, export_csv
-from theme import BLUE, MUTED, STYLE, icon, logo
-from widgets import (Combo, ScanSettings, Table, button, label, layout, local_time,
+from inventory import ADAPTER, Inventory, candidates, export_csv
+from theme import STYLE, icon, logo
+from widgets import (Combo, ScanSettings, Table, LibraryTabs, button, label, layout, local_time,
                      status)
 
 RESOURCE = Path(__file__).resolve().parent
 HOME = Path(sys.executable).parent if getattr(sys, "frozen", False) else RESOURCE
 DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "AI-Model-Inventory"
 ERRORS = (OSError, sqlite3.Error, ValueError, OverflowError)
+ROLE_TABS = {"Models": "Model", "LoRAs": ADAPTER}
+ALL = "All entries"
 
 
 def initial_report():
@@ -44,7 +46,7 @@ class Window(QMainWindow):
         self.resize(min(1580, screen.width()-45), min(910, screen.height()-80))
         self.order = 0
         self.reverse = False
-        self.tab = 0
+        self.tab = ALL
         self.selected = None
         self.process = None
         self.temp = None
@@ -78,20 +80,10 @@ class Window(QMainWindow):
         card.setMinimumWidth(595)
         library = layout(card, margins=(1, 1, 1, 1), gap=0)
         panes.addWidget(card)
-        tabs = layout(horizontal=True, margins=(12, 4, 10, 0), gap=6)
-        self.group = QButtonGroup(self)
-        self.tabs = []
-        for i, symbol in enumerate(("grid", "alert", "edit", "clock")):
-            tab = button("", lambda checked=False, index=i: self.set_tab(index), symbol, "tab")
-            tab.setCheckable(True)
-            self.group.addButton(tab, i)
-            self.tabs.append(tab)
-            tabs.addWidget(tab)
-        self.tabs[1].setToolTip("Unknown family, unknown version, or missing adapter training base")
-        self.tabs[2].setToolTip("Entries with overrides, notes, or a manual origin")
-        self.tabs[3].setToolTip("Previously scanned files absent from the latest scan")
-        tabs.addStretch()
-        library.addLayout(tabs)
+        self.tab_bar = LibraryTabs()
+        self.tab_bar.requested.connect(self.set_tab)
+        self.tabs = self.tab_bar.buttons
+        library.addWidget(self.tab_bar)
         filters = layout(horizontal=True, margins=(18, 13, 18, 16), gap=10)
         self.search = QLineEdit(placeholderText="Search names, families, paths, notes…")
         self.search.setClearButtonEnabled(True)
@@ -193,7 +185,7 @@ class Window(QMainWindow):
         return False
 
     def refresh(self):
-        self.entries = self.db.entries()
+        self.entries = self.db.library()
         self.by_id = {e.id: e for e in self.entries}
         # Match against the entire library, even when only adapters are visible.
         self.matches = {e.id: candidates(e, self.entries) for e in self.entries}
@@ -228,16 +220,19 @@ class Window(QMainWindow):
             self.restore_filters(requested)
         self.render()
 
-    def set_tab(self, index):
+    def set_tab(self, name):
+        if name == self.tab:
+            return
         if self.confirm():
-            self.tab = index
+            self.tab = name
             self.render()
         else:
             self.tabs[self.tab].setChecked(True)
 
     def clear_filters(self):
         if self.confirm():
-            self.tab = 0
+            if self.tab not in ROLE_TABS:
+                self.tab = ALL
             self.restore_filters(("", 0, 0))
             self.render()
 
@@ -248,18 +243,25 @@ class Window(QMainWindow):
             self.render()
 
     def render(self):
-        groups = [self.entries, [e for e in self.entries if e.gaps and not e.missing],
-                  [e for e in self.entries if e.edited], [e for e in self.entries if e.missing]]
-        if self.tab == 3 and not groups[3]:
-            self.tab = 0
-        for i, name in enumerate(("All entries", "Needs review", "Manual edits", "Not seen")):
-            tab = self.tabs[i]
-            tab.setText(f" {name}  {len(groups[i])}")
-            tab.setChecked(i == self.tab)
-            tab.setIcon(icon(("grid", "alert", "edit", "clock")[i], BLUE if i == self.tab else MUTED))
-        self.tabs[3].setVisible(bool(groups[3]))
+        groups = {
+            ALL: self.entries,
+            **{name: [e for e in self.entries if e["Role"] == role]
+               for name, role in ROLE_TABS.items()},
+            "Needs review": [e for e in self.entries if e.gaps and not e.missing],
+            "Manual edits": [e for e in self.entries if e.edited],
+            "Not seen": [e for e in self.entries if e.missing],
+        }
+        if self.tab == "Not seen" and not groups[self.tab]:
+            self.tab = ALL
+        self.tab_bar.update_counts(self.tab, groups)
+        self.filters[1].setVisible(self.tab not in ROLE_TABS)
+        self.table.set_role_view(ROLE_TABS.get(self.tab))
+        if self.table.isColumnHidden(self.order):
+            self.order, self.reverse = 0, False
         self.previous_filters = self.filter_state()
         text, role, app = self.previous_filters
+        if self.tab in ROLE_TABS:
+            role = 0
         words = text.casefold().split()
         rows = []
         for e in groups[self.tab]:
@@ -268,8 +270,7 @@ class Window(QMainWindow):
             if app and e["App"] != self.filters[2].currentText():
                 continue
             if words:
-                fields = (e.detected.keys() | e.overrides.keys()) - {"CompatibleLocalModels"}
-                haystack = " ".join([e.notes, self.matches[e.id]] + [e[k] for k in fields]).casefold()
+                haystack = e.search_text() + " " + self.matches[e.id].casefold()
                 if not all(word in haystack for word in words):
                     continue
             rows.append(e)
@@ -289,8 +290,9 @@ class Window(QMainWindow):
         self.table.setVisible(bool(rows))
         self.no_rows.setText("No entries match these filters." if self.entries else
                              "Scan your folders, import a report, or add an entry.")
-        self.count.setText(f"Showing {len(rows)} of {len(self.entries)} entries")
-        self.clear_button.setVisible(bool(any(self.previous_filters) or self.tab))
+        noun = {"Models": "models", "LoRAs": "LoRAs"}.get(self.tab, "entries")
+        self.count.setText(f"Showing {len(rows)} of {len(groups[self.tab])} {noun}")
+        self.clear_button.setVisible(bool(text or role or app or self.tab not in (ALL, *ROLE_TABS)))
         self.editor.load(self.by_id.get(self.selected), self.entries)
         self.dirty(False)
 
@@ -310,7 +312,7 @@ class Window(QMainWindow):
     def create(self):
         if self.confirm():
             self.table.clearSelection()
-            self.editor.load(None, self.entries, creating=True)
+            self.editor.load(None, self.entries, creating=True, default_role=ROLE_TABS.get(self.tab, "Model"))
 
     def save(self):
         ed = self.editor
@@ -322,7 +324,8 @@ class Window(QMainWindow):
             self.error(exc)
             return False
         if ed.creating:
-            self.tab = 0
+            if ROLE_TABS.get(self.tab) != ed.values()["Role"]:
+                self.tab = ALL
             self.restore_filters(("", 0, 0))
         self.refresh()
         self.notify("Entry saved locally")
