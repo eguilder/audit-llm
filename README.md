@@ -25,7 +25,7 @@ Select **Scan now** to discover local models. To include a custom directory, ope
 On first launch the app looks for `AI-Model-Inventory\all-models.csv` beside the executable or up to two folders above it. If there's no report, select **Scan now**, **Import CSV**, or **Add entry**.
 
 - **Models** lists entries with the Model role. **LoRAs** lists LoRAs and adapters alongside their local compatibility suggestions. **Add entry** defaults to the role of the current tab. Search and source filters carry across tabs.
-- **Workflows** lists [saved ComfyUI workflows](#comfyui-workflows) with their models and LoRAs. You can also [find workflows from a LoRA](#find-workflows-from-a-lora).
+- **Workflows** lists [saved ComfyUI workflows](#comfyui-workflows) with their models and LoRAs. You can also [find workflows from a model or LoRA](#find-workflows-from-a-model-or-lora).
 - **All entries** includes every role, including encoders, VAEs, ControlNets and upscalers. Use its role dropdown to focus on a specific component.
 - **Files and shards** appears in the metadata panel for grouped models. Expand it to inspect relative filenames, sizes and individual file metadata, or copy a file path. Search includes filenames within groups.
 - **Needs review** includes entries with an unknown family or family version, plus LoRAs and adapters missing a training base. The affected controls are amber. Select an entry, type a value or pick a suggestion, then select **Save changes** (Ctrl+S). A completed entry drops out of this view automatically. Variant is optional.
@@ -46,9 +46,11 @@ In **Workflows**, select a row to see its models, LoRAs and other components, in
 
 ![Mountain sunrise in the Workflows tab, showing Alpine base, the Alpine light and Fog and grain LoRAs, and XL VAE](docs/screenshots/workflows.png)
 
-### Find workflows from a LoRA
+### Find workflows from a model or LoRA
 
-In **LoRAs**, select an adapter to see its workflows at the top of the metadata panel. Click a workflow name to open its details. Search by workflow name or click the **Workflows** column to sort by count. Each workflow counts once, even when it loads the same LoRA multiple times. A workflow is marked disabled when all its references to that LoRA are disabled.
+In **Models** or **LoRAs**, select an entry to see its workflows at the top of the metadata panel. Click a workflow name to open its details. Search by workflow name or click the **Workflows** column to sort by count. Each workflow counts once, even if it references several files in a grouped model. A workflow is marked disabled when all its references to that entry are disabled.
+
+![Alpine base in the Models tab with links to the workflows that use it](docs/screenshots/models.png)
 
 ![Alpine light in the LoRAs tab with four workflow links, including a disabled reference in Snowy ridgeline](docs/screenshots/loras.png)
 

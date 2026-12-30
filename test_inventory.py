@@ -430,8 +430,34 @@ class InventoryTest(unittest.TestCase):
         window.clear_filters()
         self.assertEqual(table.item(0, col).text(), "A & B")
         window.tabs["Models"].click()
+        self.assertFalse(table.isColumnHidden(col))
+        self.assertIn("No matching workflows", editor.workflow_links.text())
+        window.tabs["All entries"].click()
         self.assertTrue(table.isColumnHidden(col))
-        self.assertTrue(editor.workflow_links.isHidden())
+
+    def test_model_workflows_group_files_and_open_matching_graph(self):
+        app = QApplication.instance() or QApplication([])
+        self.scan(hf("model.safetensors"), hf("model.onnx"), row("Other"))
+        self.workflow_folders.return_value = {self.path.parent}
+        graph = self.path.with_name("Portrait.json")
+        graph.write_text(json.dumps({"nodes": [
+            {"type": "CheckpointLoaderSimple", "widgets_values": ["model.safetensors"]},
+            {"type": "Loader", "mode": 4, "widgets_values": ["model.onnx"]},
+        ]}))
+        window = Window(self.db)
+        self.addCleanup(window.close)
+        window.tabs["Models"].click()
+        window.search.setText("portrait")
+        while window.workflow_timer.isActive():
+            app.processEvents()
+        table = window.table
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, table.WORKFLOWS).text(), "Portrait")
+        self.assertEqual(window.editor.entry["Name"], "org/MiniLM")
+        self.assertFalse(window.editor.workflow_links.isHidden())
+        window.editor.workflow_links.linkActivated.emit("0")
+        self.assertEqual(window.tab, "Workflows")
+        self.assertEqual(window.workflow_table.selected_path, graph)
 
     def test_workflow_discovery_and_overlapping_custom_folders(self):
         root = self.path.parent

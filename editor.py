@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 
 from inventory import ADAPTER, EDITABLE, ROLES, candidates
 from theme import AMBER, BLUE, TEXT, icon
+from workflows import ROLE_GROUPS
 from widgets import Combo, button, label, layout, line, local_time, status
 
 
@@ -256,7 +257,7 @@ class Editor(QFrame):
 
     def show_workflows(self, uses):
         self.workflow_uses = uses
-        self.workflow_links.setVisible(bool(self.entry and self.entry["Role"] == ADAPTER))
+        self.workflow_links.setVisible(bool(self.entry and self.entry["Role"] in ROLE_GROUPS))
         lines = [f"<b>Workflows &nbsp;·&nbsp; {len(uses)}</b>"]
         for index, use in enumerate(uses):
             lines.append(f'<a href="{index}" title="{escape(str(use.path))}" '

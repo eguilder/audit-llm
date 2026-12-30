@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from inventory import ADAPTER
+from workflows import ROLE_GROUPS
 from theme import (AMBER, BLUE, BORDER, DIVIDER, GREEN, HOVER, INK, MUTED,
                    PANEL, RAISED, SELECTED, TEXT, VIOLET, icon)
 
@@ -305,7 +306,7 @@ class Table(QTableWidget):
             self.setColumnWidth(col, width)
         header.moveSection(self.WORKFLOWS, 1)
         self.horizontalHeaderItem(self.WORKFLOWS).setToolTip(
-            "Sort by workflow count. Select a LoRA to open its workflows in the metadata panel.")
+            "Sort by workflow count. Select a model or LoRA to see its workflows in the metadata panel.")
         self.horizontalHeaderItem(4).setToolTip(
             "CompatibleLocalModels · Hover over a LoRA for the full list of unverified candidates.")
         self.horizontalHeaderItem(5).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -319,25 +320,23 @@ class Table(QTableWidget):
         self.fit_columns()
 
     def set_role_view(self, role):
-        self.setColumnHidden(self.WORKFLOWS, role != ADAPTER)
+        self.setColumnHidden(self.WORKFLOWS, role not in ROLE_GROUPS)
         self.setColumnHidden(1, role is not None)
         self.setColumnHidden(4, role == "Model")
         self.fit_columns()
 
     def fit_columns(self):
         fixed = sum(self.columnWidth(i) for i in (1, 2, 3, 5, 6))
-        if not self.isColumnHidden(self.WORKFLOWS):
+        if not self.isColumnHidden(self.WORKFLOWS) and not self.isColumnHidden(4):
             extra = max(0, self.viewport().width() - fixed - 690)
             self.setColumnWidth(0, 250 + extra // 3)
             self.setColumnWidth(self.WORKFLOWS, 220 + extra // 3)
             self.setColumnWidth(4, 220 + extra - 2 * (extra // 3))
             return
-        if self.isColumnHidden(4):
-            self.setColumnWidth(0, max(250, self.viewport().width() - fixed))
-            return
+        detail = self.WORKFLOWS if self.isColumnHidden(4) else 4
         extra = max(0, self.viewport().width() - fixed - 470)
         self.setColumnWidth(0, 250 + (extra * 3 // 5))
-        self.setColumnWidth(4, 220 + extra - (extra * 3 // 5))
+        self.setColumnWidth(detail, 220 + extra - (extra * 3 // 5))
 
     def changed(self):
         rows = self.selectionModel().selectedRows()

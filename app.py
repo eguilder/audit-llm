@@ -15,9 +15,9 @@ from PySide6.QtWidgets import (
 )
 
 from editor import Editor
-from inventory import ADAPTER, Inventory, candidates, export_csv
+from inventory import Inventory, candidates, export_csv
 from theme import GREEN, apply_theme, icon, logo
-from workflows import iter_workflows, match_workflows
+from workflows import ROLE_GROUPS, iter_workflows, match_workflows
 from workflow_view import WorkflowDetails, WorkflowTable
 from widgets import (Combo, ScanSettings, Table, LibraryTabs, button, label, layout, local_time,
                      status)
@@ -26,7 +26,7 @@ RESOURCE = Path(__file__).resolve().parent
 HOME = Path(sys.executable).parent if getattr(sys, "frozen", False) else RESOURCE
 DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "AI-Model-Inventory"
 ERRORS = (OSError, sqlite3.Error, ValueError, OverflowError)
-ROLE_TABS = {"Models": "Model", "LoRAs": ADAPTER}
+ROLE_TABS = {tab: role for role, tab in ROLE_GROUPS.items()}
 ALL = "All entries"
 WORKFLOWS = "Workflows"
 
@@ -204,7 +204,7 @@ class Window(QMainWindow):
         # A background refresh must never replace an open metadata draft.
         self.tab_bar.counts[WORKFLOWS] = len(self.workflows)
         self.tab_bar.update_labels()
-        if self.tab == WORKFLOWS or (self.tab == "LoRAs" and not self.editor.dirty and not self.editor.creating):
+        if self.tab == WORKFLOWS or (self.tab in ROLE_TABS and not self.editor.dirty and not self.editor.creating):
             self.render_library()
         else:
             self.table.show_workflows(self.workflow_uses)
@@ -338,6 +338,7 @@ class Window(QMainWindow):
         self.filters[1].setVisible(not workflows and self.tab not in ROLE_TABS)
         self.filters[2].setVisible(not workflows)
         prompt = {WORKFLOWS: "Search workflows, models, LoRAs, paths…",
+                  "Models": "Search models, workflows, families, paths…",
                   "LoRAs": "Search LoRAs, workflows, models, paths…"}.get(self.tab, self.entry_prompt)
         self.search.setPlaceholderText(prompt)
         self.reload_button.setVisible(workflows)
@@ -365,7 +366,7 @@ class Window(QMainWindow):
                 continue
             if words:
                 haystack = e.search_text() + " " + self.matches[e.id].casefold()
-                if self.tab == "LoRAs":
+                if self.tab in ROLE_TABS:
                     haystack += " " + " ".join(use.path.name.casefold() for use in self.workflow_uses.get(e.id, ()))
                 if not all(word in haystack for word in words):
                     continue

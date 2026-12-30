@@ -11,7 +11,8 @@ from inventory import ADAPTER, WEIGHTS, Entry
 TEXT_INPUTS = ("text", "prompt", "positive", "negative")
 MAX_BYTES = 16 * 1024 * 1024
 COMPONENTS = "Other components"
-GROUPS = ("Models", "LoRAs", COMPONENTS)
+ROLE_GROUPS = {"Model": "Models", ADAPTER: "LoRAs"}
+GROUPS = (*ROLE_GROUPS.values(), COMPONENTS)
 
 
 @dataclass
@@ -26,7 +27,7 @@ class Reference:
     @property
     def group(self):
         if self.entry:
-            return {"Model": "Models", ADAPTER: "LoRAs"}.get(self.entry["Role"], COMPONENTS)
+            return ROLE_GROUPS.get(self.entry["Role"], COMPONENTS)
         return self.inferred_group
 
     @property
@@ -201,7 +202,7 @@ def iter_workflows(options, roots, warnings):
 
 
 def match_workflows(workflows, entries):
-    """Resolve filenames and index each matched LoRA once per saved workflow."""
+    """Resolve filenames and index each model or LoRA once per saved workflow."""
     files = defaultdict(list)
     for entry in entries:
         for path, _, member in entry.files():
@@ -210,7 +211,7 @@ def match_workflows(workflows, entries):
                 files[ntpath.basename(key)].append((key, entry))
     uses = defaultdict(list)
     for workflow in sorted(workflows, key=lambda w: (w.path.stem.casefold(), w.path)):
-        adapters = {}
+        matched = {}
         for ref in workflow.references:
             key = ntpath.normpath(ref.filename).casefold()
             choices = files[ntpath.basename(key)]
@@ -222,10 +223,10 @@ def match_workflows(workflows, entries):
                 ref.filename_only = True
             ref.ambiguous = len(choices) > 1
             ref.entry = choices[0][1] if len(choices) == 1 else None
-            if ref.entry and ref.entry["Role"] == ADAPTER:
-                use = adapters.setdefault(ref.entry.id, WorkflowUse(workflow.path, True, True))
+            if ref.entry and ref.entry["Role"] in ROLE_GROUPS:
+                use = matched.setdefault(ref.entry.id, WorkflowUse(workflow.path, True, True))
                 use.disabled &= ref.disabled
                 use.filename_only &= ref.filename_only
-        for uid, use in adapters.items():
+        for uid, use in matched.items():
             uses[uid].append(use)
     return uses
