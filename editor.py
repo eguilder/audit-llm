@@ -1,3 +1,4 @@
+from html import escape
 import ntpath
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from inventory import ADAPTER, EDITABLE, ROLES, candidates
-from theme import AMBER, BLUE, icon
+from theme import AMBER, BLUE, TEXT, icon
 from widgets import Combo, button, label, layout, line, local_time, status
 
 
@@ -21,7 +22,7 @@ class FilePanel(QWidget):
         box = layout(self, gap=5)
         self.toggle = button("", self.expand, "right", "link", BLUE)
         self.toggle.setCheckable(True)
-        self.toggle.setStyleSheet("text-align: left; color: #245bd7;")
+        self.toggle.setStyleSheet(f"text-align: left; color: {BLUE};")
         box.addWidget(self.toggle)
         self.body = QWidget()
         body = layout(self.body, gap=6)
@@ -31,13 +32,6 @@ class FilePanel(QWidget):
         self.listing.setRootIsDecorated(False)
         self.listing.setUniformRowHeights(True)
         self.listing.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.listing.setStyleSheet("""
-            QTreeWidget { background: white; border: 1px solid #dce2ec; border-radius: 6px;
-                          font-size: 13px; outline: 0; }
-            QTreeWidget::item { height: 28px; padding-left: 4px; }
-            QTreeWidget::item:selected { background: #eaf1ff; color: #245bd7; }
-            QHeaderView::section { height: 27px; padding-left: 5px; }
-        """)
         header = self.listing.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.Stretch)
@@ -118,6 +112,7 @@ class FilePanel(QWidget):
 
 
 class Editor(QFrame):
+    workflow_requested = Signal(object)
     save_requested = Signal()
     cancel_requested = Signal()
     remove_requested = Signal()
@@ -150,6 +145,11 @@ class Editor(QFrame):
         scroll.setWidget(paper)
         outer.addWidget(scroll, 1)
         body = layout(paper, margins=(19, 15, 19, 16), gap=13)
+        self.workflow_links = label("", "info", True)
+        self.workflow_links.setTextFormat(Qt.RichText)
+        self.workflow_links.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.workflow_links.linkActivated.connect(self.open_workflow)
+        body.addWidget(self.workflow_links)
         self.files = FilePanel()
         body.addWidget(self.files)
         self.path_row = QWidget()
@@ -254,6 +254,20 @@ class Editor(QFrame):
     def copy_path(self):
         QGuiApplication.clipboard().setText(self.path.text())
 
+    def show_workflows(self, uses):
+        self.workflow_uses = uses
+        self.workflow_links.setVisible(bool(self.entry and self.entry["Role"] == ADAPTER))
+        lines = [f"<b>Workflows &nbsp;·&nbsp; {len(uses)}</b>"]
+        for index, use in enumerate(uses):
+            lines.append(f'<a href="{index}" title="{escape(str(use.path))}" '
+                         f'style="color:{BLUE}">{escape(use.title)}</a>')
+        if not uses:
+            lines.append("No matching workflows")
+        self.workflow_links.setText("<br>".join(lines))
+
+    def open_workflow(self, index):
+        self.workflow_requested.emit(self.workflow_uses[int(index)].path)
+
     def browse(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select model file")
         if path:
@@ -283,7 +297,7 @@ class Editor(QFrame):
                 if widget.isEditable():
                     widget.lineEdit().setCursorPosition(0)
 
-    def load(self, entry, entries, creating=False, default_role="Model"):
+    def load(self, entry, entries, creating=False, default_role="Model", workflows=()):
         self.loading = True
         self.entry = entry
         self.creating = creating
@@ -295,6 +309,7 @@ class Editor(QFrame):
         self.heading.setText("Add entry" if creating else "Metadata")
         self.badge.setVisible(bool(entry))
         self.dirty = False
+        self.show_workflows(workflows)
         self.files.load(entry)
         if not active:
             self.loading = False
@@ -369,7 +384,7 @@ class Editor(QFrame):
                 field.setProperty("gap", gap)
                 field.style().unpolish(field)
                 field.style().polish(field)
-            self.labels[key].setStyleSheet(f"color: {AMBER if gap else '#43536a'};")
+            self.labels[key].setStyleSheet(f"color: {AMBER if gap else TEXT};")
         if self.entry and (self.entry["Role"] == ADAPTER or values["Role"] == ADAPTER):
             if current[0] != self.initial[0]:
                 self.matches.setText("Save changes to refresh adapter candidates.")

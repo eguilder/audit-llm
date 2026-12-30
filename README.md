@@ -1,18 +1,18 @@
 # Model Inventory for Windows
 
-Find local AI models and LoRAs, fill in missing metadata, and keep your corrections across rescans. The PySide6 desktop app stores the library in SQLite and uses [Inventory-AIModels.ps1](Inventory-AIModels.ps1) to scan ComfyUI, Hugging Face, Ollama, Open WebUI, Unsloth, and custom folders.
+Find local AI models and LoRAs, see which ComfyUI workflows reference them, and keep your metadata corrections across rescans. The PySide6 desktop app stores the library in SQLite and uses its [built-in Python scanner](scanner.py) to scan ComfyUI, Hugging Face, Ollama, Open WebUI, Unsloth, and custom folders.
 
 The scanner reads file names, configuration files, manifests, and bounded GGUF and safetensors metadata. It never loads model weights or executes pickle checkpoints.
 
-![Model Inventory showing LoRA candidates, variants, and the metadata editor with sample data](docs/inventory.png)
+![Dark mode with the sample library sorted by GiB and Alpine base selected in the metadata panel](docs/screenshots/inventory.png)
 
 ## Quick start
 
-Use Windows PowerShell 5.1 with Git and 64-bit Python 3.12 installed. Run these commands in PowerShell from the folder where you want to clone the project.
+Install Git and 64-bit Python 3.12 on Windows. Run these commands from the folder where you want to clone the project.
 
-```powershell
+```bat
 git clone https://github.com/eguilder/audit-llm.git
-Set-Location audit-llm
+cd audit-llm
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe app.py
@@ -25,6 +25,7 @@ Select **Scan now** to discover local models. To include a custom directory, ope
 On first launch the app looks for `AI-Model-Inventory\all-models.csv` beside the executable or up to two folders above it. If there's no report, select **Scan now**, **Import CSV**, or **Add entry**.
 
 - **Models** lists entries with the Model role. **LoRAs** lists LoRAs and adapters alongside their local compatibility suggestions. **Add entry** defaults to the role of the current tab. Search and source filters carry across tabs.
+- **Workflows** lists [saved ComfyUI workflows](#comfyui-workflows) with their models and LoRAs. You can also [find workflows from a LoRA](#find-workflows-from-a-lora).
 - **All entries** includes every role, including encoders, VAEs, ControlNets and upscalers. Use its role dropdown to focus on a specific component.
 - **Files and shards** appears in the metadata panel for grouped models. Expand it to inspect relative filenames, sizes and individual file metadata, or copy a file path. Search includes filenames within groups.
 - **Needs review** includes entries with an unknown family or family version, plus LoRAs and adapters missing a training base. The affected controls are amber. Select an entry, type a value or pick a suggestion, then select **Save changes** (Ctrl+S). A completed entry drops out of this view automatically. Variant is optional.
@@ -33,7 +34,29 @@ On first launch the app looks for `AI-Model-Inventory\all-models.csv` beside the
 - Use **Ctrl+F** to search, select a role or source to narrow results, or click column headings to sort. Drag the divider to resize the editor. Scroll the editor for scanner evidence, path, last seen time, revision and adapter suggestions.
 - **Variant** shows each entry's saved variant. **Compatible local models** shows the strongest candidates for LoRAs and adapters. Hover over a match to see the full list. Filtering to LoRAs still checks the entire library. Saving a metadata change refreshes the list and search results.
 - **Scan settings** lists the last report's folders and warnings. Select the type of folder, add any extra paths, then save. **Scan now** (F5) combines these settings with the script's normal discovery. Scans write temporary reports. Cancelled and failed scans leave SQLite unchanged.
-- **Import CSV** merges an original scanner `all-models.csv` report, retaining manual edits. **Export CSV** writes the entire library with effective values, notes, manual field names and last-seen status. This expanded export is for analysis. Use the database file for a restorable backup.
+- **Import CSV** merges an original scanner `all-models.csv` report, retaining manual edits. Keep any accompanying `weight-shards.csv` beside the report when importing multipart weights. **Export CSV** writes the entire library with effective values, notes, manual field names and last-seen status. This expanded export is for analysis. Use the database file for a restorable backup.
+
+## ComfyUI workflows
+
+The app looks for JSON files in common ComfyUI workflow locations, including `user\<profile>\workflows` and ComfyUI Desktop installs. For other locations, open **Scan settings**, choose **ComfyUI workflows**, add a folder and save. Subfolders are included. Use **Reload workflows** after editing a file in ComfyUI. Workflows are also refreshed at startup and after scans, imports and settings changes.
+
+### Find models and LoRAs in a workflow
+
+In **Workflows**, select a row to see its models, LoRAs and other components, including encoders and VAEs. Choose **View** beside a match to open its inventory entry. This tab has its own search across workflow paths, filenames, inventory names and families.
+
+![Mountain sunrise in the Workflows tab, showing Alpine base, the Alpine light and Fog and grain LoRAs, and XL VAE](docs/screenshots/workflows.png)
+
+### Find workflows from a LoRA
+
+In **LoRAs**, select an adapter to see its workflows at the top of the metadata panel. Click a workflow name to open its details. Search by workflow name or click the **Workflows** column to sort by count. Each workflow counts once, even when it loads the same LoRA multiple times. A workflow is marked disabled when all its references to that LoRA are disabled.
+
+![Alpine light in the LoRAs tab with four workflow links, including a disabled reference in Snowy ridgeline](docs/screenshots/loras.png)
+
+### How workflow matching works
+
+The app reads saved graph and API JSON files up to 16 MiB each. It looks for weight filenames in node widgets and inputs, including nested graphs. Disabled references are labeled. Dynamic selections and custom nodes that store references in other formats may be missed. The app never runs workflows. Workflow data stays in the original files and is separate from the model CSV export.
+
+Matching uses case-insensitive paths and filenames. A unique filename in another folder is labeled **Filename match only**. Ambiguous and unmatched references remain visible. An amber name in the table indicates at least one unresolved reference. Hover over a scan warning count for details about unreadable files.
 
 ## Data and matching
 
@@ -49,38 +72,13 @@ Scans update detected fields separately from manual corrections. Files are match
 
 Adapter matches use the edited family, variant and training base. They are candidates only. Verify loader support, tensor shapes and target modules. Sizes are logical GiB. Shared snapshots, Ollama tags and adapter layers can overlap.
 
-## Run the scanner separately
-
-The PowerShell scanner also works without Python. From the project folder, run
-
-```powershell
-.\Inventory-AIModels.ps1
-```
-
-For custom folders, replace the example paths with your own.
-
-```powershell
-.\Inventory-AIModels.ps1 -ComfyRoot 'D:\ComfyUI' -ExtraModelPath 'E:\Models' -ReportDir '.\AI-Model-Inventory'
-```
-
-The default report directory is `AI-Model-Inventory\`. It contains `all-models.csv`, `models.csv`, `loras.csv`, `weight-shards.csv`, `scanned-folders.csv`, and `notes.txt`. Keep `weight-shards.csv` next to `all-models.csv` when importing a multipart inventory. A new standalone scan replaces the reports in the selected directory. Remote APIs and files inside Docker or WSL require separate inspection.
-
 ## Build and test
 
-Close any running copy of the packaged app before rebuilding. The build script creates the virtual environment if needed, installs dependencies, and packages the app with PyInstaller.
+Complete the quick start setup and close any running copy of the packaged app before rebuilding. Run these commands from the project folder.
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+```bat
 .\.venv\Scripts\python.exe -m unittest -v
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --onedir --windowed --name "Model Inventory" --icon docs/app.ico app.py
 ```
 
-Double-click the generated **Model Inventory.lnk** shortcut or run `dist\Model Inventory\Model Inventory.exe`. Keep the executable and its `_internal` folder together. Rebuild to include changes to the scanner. Tests use temporary databases and synthetic reports.
-
-## Additional PowerShell utilities
-
-| Script | Purpose |
-| --- | --- |
-| [audit-llm.ps1](audit-llm.ps1) | Report AI storage locations, folder sizes, and free disk space. |
-| [audit-models.ps1](audit-models.ps1) | Summarize local Hugging Face and Unsloth cache sizes. |
-| [llama-ps.ps1](llama-ps.ps1) | Monitor running llama-server processes every two seconds. Stop with Ctrl+C. |
-| [llama-versions.ps1](llama-versions.ps1) | Run discovered llama-server executables and Ollama with `--version`. Use only with trusted installations. |
+Run `dist\Model Inventory\Model Inventory.exe`. Keep the executable and its `_internal` folder together. The scanner is bundled with the app. Tests use temporary databases and synthetic reports.

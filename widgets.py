@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (
 )
 
 from inventory import ADAPTER
-from theme import icon, BLUE, INK, MUTED, AMBER
+from theme import (AMBER, BLUE, BORDER, DIVIDER, GREEN, HOVER, INK, MUTED,
+                   PANEL, RAISED, SELECTED, TEXT, VIOLET, icon)
 
 
 def layout(parent=None, *, horizontal=False, margins=(0, 0, 0, 0), gap=8):
@@ -57,6 +58,7 @@ class LibraryTabs(QWidget):
         "All entries": ("grid", "Every role, including encoders, VAEs and other components"),
         "Models": ("cube", "Base models and checkpoints"),
         "LoRAs": ("adapter", "LoRAs and adapters with local model candidates"),
+        "Workflows": ("workflow", "Saved ComfyUI workflows and their model and LoRA references"),
         "Needs review": ("alert", "Unknown family, unknown version, or missing adapter training base"),
         "Manual edits": ("edit", "Entries with overrides, notes, or a manual origin"),
         "Not seen": ("clock", "Previously scanned files absent from the latest scan"),
@@ -91,13 +93,15 @@ class LibraryTabs(QWidget):
     def update_labels(self):
         if not self.counts:
             return
-        compact = self.width() < (860 if self.counts["Not seen"] else 735)
         short = {"All entries": "All", "Needs review": "Review", "Manual edits": "Edited"}
-        for key, tab in self.buttons.items():
-            title = short.get(key, key) if compact else key
-            tab.setText(f"{title}  {self.counts[key]}")
-            color = BLUE if tab.isChecked() else MUTED
-            tab.setIcon(QIcon() if compact else icon(self.ITEMS[key][0], color))
+        for compact, counts in ((False, True), (True, True), (True, False)):
+            for key, tab in self.buttons.items():
+                title = short.get(key, key) if compact else key
+                tab.setText(f"{title}  {self.counts[key]}" if counts else title)
+                color = BLUE if tab.isChecked() else MUTED
+                tab.setIcon(QIcon() if compact else icon(self.ITEMS[key][0], color))
+            if self.layout().sizeHint().width() <= self.width():
+                break
 
 
 class Combo(QComboBox):
@@ -123,14 +127,14 @@ class Combo(QComboBox):
 
 def status(e):
     if e.missing:
-        return "Not seen", "#56637b", "#ebeef4"
+        return "Not seen", TEXT, "#343e50"
     if e.gaps:
-        return "Review", AMBER, "#fff1d9"
+        return "Review", AMBER, "#44331f"
     if not e.seen:
-        return "Manual", "#7345b5", "#f2ebff"
+        return "Manual", VIOLET, "#372a50"
     if e.edited:
-        return "Edited", BLUE, "#e7efff"
-    return "Scanned", "#14745d", "#e3f6ee"
+        return "Edited", BLUE, "#233f68"
+    return "Scanned", GREEN, "#153b35"
 
 
 def display_role(role):
@@ -145,10 +149,10 @@ def display_size(e):
 
 
 ROLE_ICONS = {
-    ADAPTER: ("adapter", "#8744c0", "#f4edff"),
-    "VAE": ("image", "#117e76", "#e2f6f4"),
-    "Encoder": ("encoder", "#b4602c", "#fff1e7"),
-    "Model": ("cube", BLUE, "#eaf1ff"),
+    ADAPTER: ("adapter", VIOLET, "#35294c"),
+    "VAE": ("image", "#6edbd8", "#17393f"),
+    "Encoder": ("encoder", "#ffb48a", "#412e29"),
+    "Model": ("cube", BLUE, "#223a60"),
 }
 
 
@@ -174,8 +178,8 @@ class RowPainter(QStyledItemDelegate):
         hovered = option.state & QStyle.State_MouseOver
         painter.save()
         painter.setClipRect(area)
-        painter.fillRect(area, QColor("#eaf1ff" if selected else "#f6f9fe" if hovered else "white"))
-        painter.fillRect(area.x(), area.bottom(), area.width(), 1, QColor("#edf0f5"))
+        painter.fillRect(area, QColor(SELECTED if selected else HOVER if hovered else PANEL))
+        painter.fillRect(area.x(), area.bottom(), area.width(), 1, QColor(DIVIDER))
         painter.setRenderHint(QPainter.Antialiasing)
 
         def draw(x, y, width, height, text, color, size=13, bold=False, right=False):
@@ -192,7 +196,7 @@ class RowPainter(QStyledItemDelegate):
         if col == 0:
             if selected:
                 painter.fillRect(x, y, 3, h, QColor(BLUE))
-            name, fg, bg = ROLE_ICONS.get(e["Role"], ("layers", MUTED, "#eff2f7"))
+            name, fg, bg = ROLE_ICONS.get(e["Role"], ("layers", MUTED, RAISED))
             icon(name, fg, 34, bg).paint(painter, x+18, y+(h-34)//2, 34, 34)
             draw(x+63, y+7, w-69, 22, e["Name"], BLUE if selected else INK, 14, True)
             detail = f"{e.file_count} files" if e.members else e["Format"]
@@ -212,17 +216,75 @@ class RowPainter(QStyledItemDelegate):
             painter.setBrush(QColor(fg))
             painter.drawEllipse(x+17, y+h//2-3, 6, 6)
             draw(x+29, y, 56, h, title, fg, 12, True)
+        elif col == Table.WORKFLOWS:
+            titles = index.data(Qt.DisplayRole).splitlines()
+            if titles:
+                draw(x+10, y+7, w-20, 22, titles[0], INK)
+                count = "1 workflow" if len(titles) == 1 else f"{len(titles)} workflows"
+                draw(x+10, y+29, w-20, 19, count, MUTED, 12)
+            else:
+                draw(x+10, y, w-20, h, "—", MUTED)
         else:
             gap = col == 2 and "Family" in e.gaps
             text = index.data(Qt.DisplayRole) or "—"
-            draw(x+10, y, w-20, h, text, AMBER if gap else "#36465d", right=col == 5)
+            draw(x+10, y, w-20, h, text, AMBER if gap else TEXT, right=col == 5)
+        painter.restore()
+
+
+class SortHeader(QHeaderView):
+    """Keep the sort chevron outside the title, including right-aligned numeric headers."""
+
+    def __init__(self, table):
+        super().__init__(Qt.Horizontal, table)
+        self.setSectionsClickable(True)
+        self.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.setFixedHeight(36)
+        table.setHorizontalHeader(self)
+
+    def section_layout(self, rect, index, metrics):
+        title = self.model().headerData(index, Qt.Horizontal, Qt.DisplayRole) or ""
+        alignment = self.model().headerData(index, Qt.Horizontal, Qt.TextAlignmentRole)
+        right = bool(alignment and Qt.Alignment(alignment) & Qt.AlignRight)
+        active = self.isSortIndicatorShown() and self.sortIndicatorSection() == index
+        area = rect.adjusted(18 if index == 0 else 10, 0, -10, 0)
+        size, gap = 16, 5
+        available = area.width() - (size + gap if active else 0)
+        title = metrics.elidedText(title, Qt.ElideRight, max(0, available))
+        # Keep numeric labels flush with the values below, with the arrow on the left.
+        width = min(metrics.horizontalAdvance(title), max(0, available))
+        x = area.right() + 1 - width if right else area.left()
+        label_rect = QRect(x, area.y(), width, area.height())
+        arrow_rect = QRect()
+        if active:
+            x = x - gap - size if right else x + width + gap
+            arrow_rect = QRect(x, area.y() + (area.height() - size) // 2, size, size)
+        return title, label_rect, arrow_rect
+
+    def paintSection(self, painter, rect, index):
+        painter.save()
+        painter.setClipRect(rect)
+        painter.fillRect(rect, QColor(RAISED))
+        painter.setPen(QColor(BORDER))
+        painter.drawLine(rect.topLeft(), rect.topRight())
+        painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+        font = QFont(self.font())
+        font.setPixelSize(13)
+        font.setWeight(QFont.DemiBold)
+        painter.setFont(font)
+        title, label_rect, arrow_rect = self.section_layout(rect, index, painter.fontMetrics())
+        if not arrow_rect.isEmpty():
+            arrow = "up" if self.sortIndicatorOrder() == Qt.AscendingOrder else "down"
+            icon(arrow, BLUE, arrow_rect.width()).paint(painter, arrow_rect)
+        painter.setPen(QColor(TEXT if arrow_rect.isEmpty() else BLUE))
+        painter.drawText(label_rect, Qt.AlignVCenter | Qt.AlignLeft, title)
         painter.restore()
 
 
 class Table(QTableWidget):
     picked = Signal(int)
     sort_requested = Signal(int)
-    HEADERS = ("Name", "Role", "Family", "Variant", "Compatible local models", "GiB", "Status")
+    HEADERS = ("Name", "Role", "Family", "Variant", "Compatible local models", "GiB", "Status", "Workflows")
+    WORKFLOWS = HEADERS.index("Workflows")
 
     def __init__(self):
         super().__init__(0, len(self.HEADERS))
@@ -236,13 +298,14 @@ class Table(QTableWidget):
         self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.verticalHeader().hide()
         self.verticalHeader().setDefaultSectionSize(57)
-        header = self.horizontalHeader()
-        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        header.setFixedHeight(36)
+        header = SortHeader(self)
         header.setSectionResizeMode(QHeaderView.Fixed)
         header.setMinimumSectionSize(58)
-        for col, width in enumerate([250, 90, 128, 102, 220, 76, 101]):
+        for col, width in enumerate([250, 90, 128, 102, 220, 76, 101, 220]):
             self.setColumnWidth(col, width)
+        header.moveSection(self.WORKFLOWS, 1)
+        self.horizontalHeaderItem(self.WORKFLOWS).setToolTip(
+            "Sort by workflow count. Select a LoRA to open its workflows in the metadata panel.")
         self.horizontalHeaderItem(4).setToolTip(
             "CompatibleLocalModels · Hover over a LoRA for the full list of unverified candidates.")
         self.horizontalHeaderItem(5).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -256,12 +319,19 @@ class Table(QTableWidget):
         self.fit_columns()
 
     def set_role_view(self, role):
+        self.setColumnHidden(self.WORKFLOWS, role != ADAPTER)
         self.setColumnHidden(1, role is not None)
         self.setColumnHidden(4, role == "Model")
         self.fit_columns()
 
     def fit_columns(self):
         fixed = sum(self.columnWidth(i) for i in (1, 2, 3, 5, 6))
+        if not self.isColumnHidden(self.WORKFLOWS):
+            extra = max(0, self.viewport().width() - fixed - 690)
+            self.setColumnWidth(0, 250 + extra // 3)
+            self.setColumnWidth(self.WORKFLOWS, 220 + extra // 3)
+            self.setColumnWidth(4, 220 + extra - 2 * (extra // 3))
+            return
         if self.isColumnHidden(4):
             self.setColumnWidth(0, max(250, self.viewport().width() - fixed))
             return
@@ -283,6 +353,17 @@ class Table(QTableWidget):
                 self.selectRow(row)
                 break
         self.blockSignals(False)
+
+    def show_workflows(self, uses):
+        if self.isColumnHidden(self.WORKFLOWS):
+            return
+        for row in range(self.rowCount()):
+            entry = self.item(row, 0).data(Qt.UserRole)
+            links = uses.get(entry.id, ())
+            item = QTableWidgetItem("\n".join(use.title for use in links))
+            item.setData(Qt.UserRole, entry)
+            item.setToolTip("\n".join(use.title for use in links) or "No matching workflows")
+            self.setItem(row, self.WORKFLOWS, item)
 
     def fill(self, entries, selected, matches):
         horizontal_offset = self.horizontalScrollBar().value()
@@ -316,6 +397,7 @@ class Table(QTableWidget):
 
 ROOTS = {
     "ExtraModelPath": "Extra model folder", "ComfyRoot": "ComfyUI",
+    "WorkflowRoot": "ComfyUI workflows",
     "HuggingFaceRoot": "Hugging Face", "OllamaRoot": "Ollama",
     "UnslothRoot": "Unsloth", "OpenWebUIRoot": "Open WebUI",
 }

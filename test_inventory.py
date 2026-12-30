@@ -1,14 +1,17 @@
 import csv
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 from app import Window
 from inventory import ADAPTER, COLUMNS, EDITABLE, Inventory, candidates, export_csv
+from workflows import Workflow, iter_workflows, match_workflows, references, workflow_folders
 
 
 def row(name="Example", **values):
@@ -37,6 +40,7 @@ class InventoryTest(unittest.TestCase):
         self.db = Inventory(self.path)
         self.addCleanup(lambda: self.db.db.close())
         self.report = self.path.with_name("all-models.csv")
+        self.workflow_folders = self.enterContext(patch("workflows.workflow_folders", return_value=set()))
 
     def scan(self, *rows, scan=True):
         with self.report.open("w", encoding="utf-8-sig", newline="") as stream:
@@ -268,6 +272,202 @@ class InventoryTest(unittest.TestCase):
         window.tabs["All entries"].click()
         self.assertEqual(table.rowCount(), 4)
         self.assertFalse(window.filters[1].isHidden())
+
+    def test_size_sort_preserves_header_spacing_in_both_directions(self):
+        app = QApplication.instance() or QApplication([])
+        self.scan(row("Small", Bytes="1000"), row("Large", Bytes=str(2**30)))
+        window = Window(self.db)
+        self.addCleanup(window.close)
+        window.setAttribute(Qt.WA_DontShowOnScreen)
+        window.resize(1580, 800)
+        window.show()
+        app.processEvents()
+        table = window.table
+        header = table.horizontalHeader()
+        col = table.HEADERS.index("GiB")
+        width = header.sectionSize(col)
+        section = QRect(header.sectionViewportPosition(col), 0, width, header.height())
+        for order, first in [(Qt.AscendingOrder, "Small"), (Qt.DescendingOrder, "Large")]:
+            QTest.mouseClick(header.viewport(), Qt.LeftButton, pos=section.center())
+            self.assertEqual(header.sortIndicatorOrder(), order)
+            self.assertEqual(table.item(0, 0).text(), first)
+            text, title, arrow = header.section_layout(section, col, header.fontMetrics())
+            self.assertEqual(text, "GiB")
+            self.assertTrue(section.contains(arrow) and section.contains(title))
+            self.assertLess(arrow.right(), title.left())
+        QTest.mouseClick(header.viewport(), Qt.LeftButton, pos=QPoint(25, 15))
+        _, title, arrow = header.section_layout(QRect(0, 0, 58, 36), 0, header.fontMetrics())
+        self.assertGreater(arrow.left(), title.right())
+
+    def test_workflow_tab_search_open_and_reload(self):
+        app = QApplication.instance() or QApplication([])
+        self.scan(row("Base"), row("Style", Role=ADAPTER), row("Other"))
+        self.workflow_folders.return_value = {self.path.parent}
+        graph = {"nodes": [
+            {"type": "CheckpointLoaderSimple", "widgets_values": ["base.gguf"]},
+            {"type": "LoraLoader", "widgets_values": ["Style.gguf", 1, 1]},
+            {"type": "LoraLoader", "widgets_values": ["missing.safetensors", 1, 1]},
+        ]}
+        file = self.path.with_name("Portrait.json")
+        file.write_text(json.dumps(graph), encoding="utf-8-sig")
+        self.path.with_name("Empty.json").write_text('{"nodes":[]}')
+        self.path.with_name("Broken.json").write_text("{")
+        self.path.with_name("Unrelated.json").write_text('{"config":true}')
+        window = Window(self.db)
+        self.addCleanup(window.close)
+        window.setAttribute(Qt.WA_DontShowOnScreen)
+        window.show()
+        window.filters[1].setCurrentText("Model")
+        window.editor.fields["Name"].setText("Renamed")
+        while window.workflow_timer.isActive():
+            app.processEvents()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Cancel):
+            window.tabs["Workflows"].click()
+        self.assertTrue(window.editor.dirty)
+        self.assertEqual(window.tab, "All entries")
+        window.editor.save.click()
+        window.search.setText("Other")
+        window.tabs["Workflows"].click()
+        table = window.workflow_table
+        self.assertEqual(table.rowCount(), 2)
+        self.assertEqual(len(window.workflow_warnings), 1)
+        self.assertTrue(window.filters[2].isHidden())
+        window.search.setText("missing renamed")
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual([table.item(0, i).text() for i in range(3)],
+                         ["Portrait", "Renamed", "Style, missing"])
+        window.tabs["Models"].click()
+        self.assertEqual(window.search.text(), "Other")
+        window.tabs["Workflows"].click()
+        links = window.workflow_details.findChildren(QPushButton)
+        self.assertEqual(len(links), 2)
+        next(b for b in links if "Style" in b.accessibleName()).click()
+        self.assertEqual(window.editor.entry["Name"], "Style")
+        window.tabs["Workflows"].click()
+        self.assertEqual(window.search.text(), "missing renamed")
+        file.unlink()
+        window.reload_button.click()
+        while window.workflow_timer.isActive():
+            app.processEvents()
+        self.assertEqual(table.rowCount(), 0)
+        window.clear_button.click()
+        self.assertEqual(window.tab, "Workflows")
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, 0).text(), "Empty")
+
+    def test_workflow_api_and_duplicate_file_matches(self):
+        self.scan(row("One", Path=r"C:\models\a\shared.gguf"),
+                  row("Two", Path=r"C:\models\b\shared.gguf"), row("Old"))
+        self.scan(row("One", Path=r"C:\models\a\shared.gguf"),
+                  row("Two", Path=r"C:\models\b\shared.gguf"))
+        data = {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "A/SHARED.gguf"}},
+                "2": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "shared.gguf"}},
+                "3": {"class_type": "LoraLoader", "inputs": {"lora_name": "Style.safetensors",
+                                                            "model": ["1", 0]}},
+                "4": {"class_type": "Loader", "inputs": {"model_name": "Old.gguf"}},
+                "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "ignore.ckpt"}}}
+        refs = references({"prompt": data})
+        self.assertEqual(refs, references(data))
+        match_workflows([Workflow(self.path, refs)], self.db.library())
+        exact, ambiguous, lora, absent = refs
+        self.assertEqual(exact.entry["Name"], "One")
+        self.assertTrue(ambiguous.ambiguous)
+        self.assertIsNone(ambiguous.entry)
+        self.assertEqual(lora.group, "LoRAs")
+        self.assertIsNone(absent.entry)
+
+    def test_lora_workflows_search_reload_and_navigation(self):
+        app = QApplication.instance() or QApplication([])
+        self.scan(row("Style", Role=ADAPTER), row("Spare", Role=ADAPTER), row("Base"))
+        self.workflow_folders.return_value = {self.path.parent}
+        active = {"type": "LoraLoader", "widgets_values": ["style.gguf"]}
+        other_path = {"type": "LoraLoader", "widgets_values": ["moved/STYLE.gguf"], "mode": 4}
+        first = self.path.with_name("A & B.json")
+        first.write_text(json.dumps({"nodes": [other_path, active]}))
+        second = self.path.with_name("Portrait.json")
+        second.write_text(json.dumps({"nodes": [{**active, "mode": 4}]}))
+        window = Window(self.db)
+        self.addCleanup(window.close)
+        window.setAttribute(Qt.WA_DontShowOnScreen)
+        window.show()
+        window.tabs["LoRAs"].click()
+        while window.workflow_timer.isActive():
+            app.processEvents()
+        table, editor = window.table, window.editor
+        col = table.HEADERS.index("Workflows")
+        self.assertFalse(table.isColumnHidden(col))
+        self.assertEqual(table.item(0, col).text(), "")
+        self.assertIn("No matching workflows", editor.workflow_links.text())
+        table.sort_requested.emit(col)
+        table.sort_requested.emit(col)
+        self.assertEqual(table.item(0, col).text(), "A & B\nPortrait (disabled)")
+        window.search.setText("portrait")
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(editor.entry["Name"], "Style")
+        self.assertIn("A &amp; B", editor.workflow_links.text())
+        editor.notes.setPlainText("Draft")
+        window.load_workflows()
+        while window.workflow_timer.isActive():
+            app.processEvents()
+        self.assertEqual(editor.notes.toPlainText(), "Draft")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Cancel):
+            editor.workflow_links.linkActivated.emit("1")
+        self.assertEqual(window.tab, "LoRAs")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Save):
+            editor.workflow_links.linkActivated.emit("1")
+        self.assertEqual(window.tab, "Workflows")
+        self.assertEqual(window.workflow_table.selected_path, second)
+        window.search.setText("Portrait")
+        window.tabs["LoRAs"].click()
+        editor.workflow_links.linkActivated.emit("0")
+        self.assertEqual(window.workflow_table.selected_path, first)
+        second.unlink()
+        window.reload_button.click()
+        while window.workflow_timer.isActive():
+            app.processEvents()
+        window.tabs["LoRAs"].click()
+        self.assertEqual(table.rowCount(), 0)
+        window.clear_filters()
+        self.assertEqual(table.item(0, col).text(), "A & B")
+        window.tabs["Models"].click()
+        self.assertTrue(table.isColumnHidden(col))
+        self.assertTrue(editor.workflow_links.isHidden())
+
+    def test_workflow_discovery_and_overlapping_custom_folders(self):
+        root = self.path.parent
+        folder = root / "ComfyUI-Installs/Local/ComfyUI/user/default/workflows"
+        nested = folder / "examples"
+        nested.mkdir(parents=True)
+        path = nested / "flow.json"
+        path.write_text('{"nodes":[]}')
+        options = {"ComfyRoot": [str(root)], "WorkflowRoot": [str(nested)]}
+        # Use the original discovery function, then restrict reads to the test tree.
+        folders = workflow_folders(options, [])
+        self.assertTrue({folder, nested} <= folders)
+        self.workflow_folders.return_value = {folder, nested}
+        warnings = []
+        workflow, = iter_workflows(options, [], warnings)
+        self.assertEqual(workflow.path, path)
+        self.assertEqual(warnings, [])
+
+    def test_workflow_subgraph_overrides_and_disabled_loras(self):
+        graph = {"nodes": [
+            {"type": "sub", "widgets_values": ["actual.gguf"]},
+            {"type": "MarkdownNote", "widgets_values": ["ignore.ckpt"]},
+            {"type": "Power Lora Loader (rgthree)", "widgets_values": [
+                None, {"on": False, "lora": "a/style.safetensors"},
+                {"on": True, "lora": "A\\style.safetensors"}]},
+            {"type": "LoraLoaderModelOnly", "mode": 4, "widgets_values": ["off.safetensors"]},
+        ], "definitions": {"subgraphs": [
+            {"id": "sub", "inputs": [{"name": "unet_name", "linkIds": [22], "type": "COMBO"}],
+             "nodes": [{"type": "UNETLoader", "widgets_values": ["default.gguf"],
+                        "inputs": [{"name": "unet_name", "widget": {"name": "unet_name"}, "link": 22}]},
+                       {"type": "VAELoader", "widgets_values": ["decoder.pt"]}]},
+            {"id": "unused", "nodes": [{"type": "UNETLoader", "widgets_values": ["unused.gguf"]}]},
+        ]}}
+        self.assertEqual([(r.name, r.group, r.disabled) for r in references(graph)],
+                         [("actual", "Models", False), ("decoder", "Other components", False),
+                          ("style", "LoRAs", False), ("off", "LoRAs", True)])
 
     def test_editor_review_save_cancel_add_and_reset(self):
         app = QApplication.instance() or QApplication([])

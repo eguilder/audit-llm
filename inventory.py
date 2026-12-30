@@ -10,6 +10,7 @@ import re
 import sqlite3
 
 ADAPTER = "LoRA/Adapter"
+WEIGHTS = (".safetensors", ".gguf", ".ckpt", ".pt", ".pth", ".bin", ".onnx", ".sft", ".ggml", ".npz")
 ROLES = ("Model", ADAPTER, "Encoder", "VAE", "ControlNet", "Upscaler", "Auxiliary")
 EDITABLE = ("Name", "Role", "Family", "Variant", "TrainingBase", "App", "Format")
 COLUMNS = ("App", "Name", "Role", "Family", "Variant", "GiB", "Bytes", "Format",
@@ -180,7 +181,7 @@ def read_report(path, *, allow_empty=False):
                 or not row["Name"].strip() or not row["Role"].strip()
                 or not row["Bytes"].isascii() or not row["Bytes"].isdigit()):
             raise ValueError(f"Invalid inventory row {i}.")
-        # Windows PowerShell can use a comma decimal separator.
+        # Older reports can use a comma decimal separator.
         row["GiB"] = str(round(int(row["Bytes"]) / 2**30, 3))
         key = identity(row)
         if key in keys:
