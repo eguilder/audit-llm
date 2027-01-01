@@ -44,6 +44,8 @@ The app looks for JSON files in common ComfyUI workflow locations, including `us
 
 In **Workflows**, select a row to see its models, LoRAs and other components, including encoders and VAEs. Choose **View** beside a match to open its inventory entry. This tab has its own search across workflow paths, filenames, inventory names and families.
 
+**Model Family** lists each distinct family referenced by the workflow's models, including disabled models. Click the heading to sort or hover over a cell for the full list. The details panel shows the family for each model. **Unknown** means the model has no match or no recorded family. A dash means the workflow has no model references.
+
 ![Mountain sunrise in the Workflows tab, showing Alpine base, the Alpine light and Fog and grain LoRAs, and XL VAE](docs/screenshots/workflows.png)
 
 ### Find workflows from a model or LoRA

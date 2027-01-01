@@ -15,8 +15,8 @@ class WorkflowTable(QTableWidget):
     picked = Signal(object)
 
     def __init__(self):
-        super().__init__(0, 3)
-        self.setHorizontalHeaderLabels(("Workflow", "Models", "LoRAs"))
+        super().__init__(0, 4)
+        self.setHorizontalHeaderLabels(("Workflow", "Models", "LoRAs", "Model Family"))
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -28,6 +28,10 @@ class WorkflowTable(QTableWidget):
         self.verticalHeader().setDefaultSectionSize(52)
         header = SortHeader(self)
         header.setSectionResizeMode(QHeaderView.Stretch)
+        header.moveSection(3, 2)
+        header.setSectionResizeMode(3, QHeaderView.Fixed)
+        self.setColumnWidth(3, 158)
+        self.horizontalHeaderItem(3).setToolTip("Families of referenced models, including disabled models")
         self.sortItems(0, Qt.AscendingOrder)
         self.setSortingEnabled(True)
         self.currentCellChanged.connect(self.show_current)
@@ -53,6 +57,14 @@ class WorkflowTable(QTableWidget):
             self.setItem(row, 0, item)
             if workflow.path == self.selected_path:
                 selected = item
+            families = workflow.model_families
+            family = QTableWidgetItem(", ".join(families) or "—")
+            family.setToolTip("\n".join(families) or "No models referenced")
+            if not families:
+                family.setForeground(QColor(MUTED))
+            elif "Unknown" in families:
+                family.setForeground(QColor(AMBER))
+            self.setItem(row, 3, family)
             for col, group in enumerate(GROUPS[:2], 1):
                 refs = [r for r in workflow.references if r.group == group]
                 names = [r.name + (" (disabled)" if r.disabled else "") for r in refs]
@@ -123,13 +135,15 @@ class WorkflowDetails(QFrame):
                     link.setAccessibleName(f"View {ref.name} in the inventory")
                     row.addWidget(link)
                 details = ["Disabled"] if ref.disabled else []
+                if group == "Models":
+                    details.append(f"Model family · {ref.family}")
                 if not ref.entry:
                     details.append("Multiple matches" if ref.ambiguous else "No inventory match")
                 else:
                     if ref.filename_only:
                         details.append("Filename match only")
-                    if ref.entry["Family"] and ref.entry["Family"] != "Unknown":
-                        details.append(ref.entry["Family"])
+                    if group != "Models" and ref.family != "Unknown":
+                        details.append(ref.family)
                 if details:
                     note = label("  ·  ".join(details), "muted", True)
                     if not ref.entry:

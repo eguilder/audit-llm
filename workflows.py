@@ -34,18 +34,32 @@ class Reference:
     def name(self):
         return self.entry["Name"] if self.entry else ntpath.splitext(ntpath.basename(self.filename))[0]
 
+    @property
+    def family(self):
+        return (self.entry["Family"].strip() if self.entry else "") or "Unknown"
+
 
 @dataclass
 class Workflow:
     path: Path
     references: list[Reference]
 
+    @property
+    def model_families(self):
+        families = {}
+        for ref in self.references:
+            if ref.group == "Models":
+                families.setdefault(ref.family.casefold(), ref.family)
+        return sorted(families.values(), key=str.casefold)
+
     def search_text(self):
         terms = [str(self.path)]
         for ref in self.references:
             terms.extend((ref.filename, ref.name))
+            if ref.group == "Models" or ref.entry:
+                terms.append(ref.family)
             if ref.entry:
-                terms.extend((ref.entry["Family"], ref.entry["Path"]))
+                terms.append(ref.entry["Path"])
         return " ".join(terms).casefold()
 
 

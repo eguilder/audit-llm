@@ -355,6 +355,31 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(table.rowCount(), 1)
         self.assertEqual(table.item(0, 0).text(), "Empty")
 
+    def test_workflow_model_families(self):
+        app = QApplication.instance() or QApplication([])
+        self.scan(row("A", Family="SDXL"), row("B", Family="SDXL"), row("C"),
+                  row("Style", Role=ADAPTER, Family="Other"))
+        self.workflow_folders.return_value = {self.path.parent}
+        graph = {"nodes": [{"type": "Loader", "widgets_values": [f"{name}.gguf"]}
+                           for name in ("A", "B", "C", "Style", "Missing")]}
+        self.path.with_name("Blend.json").write_text(json.dumps(graph))
+        self.path.with_name("Empty.json").write_text('{"nodes":[]}')
+        window = Window(self.db)
+        self.addCleanup(window.close)
+        window.tabs["Workflows"].click()
+        while window.workflow_timer.isActive():
+            app.processEvents()
+        table = window.workflow_table
+        self.assertEqual(table.horizontalHeaderItem(3).text(), "Model Family")
+        self.assertEqual(table.item(0, 3).text(), "SDXL, Unknown")
+        self.assertEqual(table.item(1, 3).text(), "—")
+        model = next(e for e in self.db.entries() if e["Name"] == "C")
+        self.db.save(model, edit(model, Family="FLUX.1"), "")
+        window.refresh()
+        window.search.setText("flux.1")
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, 3).text(), "FLUX.1, SDXL, Unknown")
+
     def test_workflow_api_and_duplicate_file_matches(self):
         self.scan(row("One", Path=r"C:\models\a\shared.gguf"),
                   row("Two", Path=r"C:\models\b\shared.gguf"), row("Old"))
